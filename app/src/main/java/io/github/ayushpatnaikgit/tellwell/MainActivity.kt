@@ -268,6 +268,8 @@ class MainActivity : Activity() {
         // Play build: ask Google Play for any missing model pack straight away (after a failure, the button retries).
         if (ModelStore.AUTO_FETCH && downloadNote == null && !ModelStore.busy && ModelStore.missingBytes(this) > 0) startDownload()
         Engine.ensureLoaded(this) { main.post { refresh() } }
+        // Finish getting ready in the background even if the user leaves now (models still arriving, NPU compile).
+        PrepareJob.schedule(this)
         // Hindi from an earlier version: get the current models (the multi-pass Tiny cleanup, the 8-bit speech
         // model); the old files are deleted once they are here.
         if (Languages.needsUpdate(this)) { Languages.chooseCleanup(this, HindiCleanup.TINY); startLanguageDownload(cleanupStep) }
@@ -336,6 +338,7 @@ class MainActivity : Activity() {
     private fun startDownload() {
         val wasBusy = ModelStore.busy
         ModelStore.start(this)
+        PrepareJob.schedule(this)
         if (wasBusy) return
         modelStep.button.text = if (ModelStore.CAN_PAUSE) "Pause" else ""
         modelStep.bodyView.text = "Starting…"

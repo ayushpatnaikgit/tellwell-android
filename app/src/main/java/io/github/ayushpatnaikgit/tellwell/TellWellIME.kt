@@ -123,6 +123,7 @@ class TellWellIME : InputMethodService() {
             !Engine.modelsPresent(this) -> setLabel("Models missing")
             else -> {
                 if (!Engine.ready) Engine.ensureLoaded(this)
+                PrepareJob.schedule(this)
                 Engine.refreshNames(this)
                 if (Engine.preparing(this)) showPreparing() else setLabel("Tap to talk")
             }
