@@ -15,7 +15,8 @@ import java.lang.ref.WeakReference
  * TellWell has no internet permission at all. Packs (see the models_* modules):
  *  - models_common (fast-follow, arrives right after install): decoder, joiner, tokens and the cleanup model;
  *  - models_npu (on demand): the speech encoder for Qualcomm NPUs, on Snapdragon phones;
- *  - models_cpu (on demand): the speech encoder for the CPU, on other phones or if the NPU fails.
+ *  - models_cpu (on demand): the speech encoder for the CPU, on other phones or if the NPU fails;
+ *  - models_hindi (on demand, when the user adds Hindi): see HindiStore.
  * Play unpacks them into folders TellWell can read but must not change; it removes them through the pack manager.
  */
 object ModelStore {
@@ -43,9 +44,7 @@ object ModelStore {
     fun removeNpuModel(c: Context) { manager(c).removePack(NPU) }
 
     /** Text for the setup screen's privacy line. */
-    val SOURCE_NOTE = if (BuildConfig.MULTILINGUAL)
-        "What you say never leaves this phone. Google Play delivers the English models; the internet is used only to download a language you add."
-    else "What you say never leaves this phone. TellWell has no internet access: Google Play delivers its models."
+    const val SOURCE_NOTE = "What you say never leaves this phone. TellWell has no internet access: Google Play delivers its models."
 
     /** The packs this phone still needs: the NPU encoder on a Qualcomm phone (until compiled), else the CPU one. */
     private fun needed(c: Context): List<String> = listOfNotNull(
