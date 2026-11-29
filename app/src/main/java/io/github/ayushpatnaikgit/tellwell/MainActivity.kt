@@ -37,7 +37,6 @@ class MainActivity : Activity() {
     private lateinit var kbdStep: Step
     private lateinit var contactsStep: Step
     private lateinit var hindiStep: Step
-    private lateinit var cleanupStep: Step
     /** The last language download's error, shown until the next attempt. */
     private var languageNote: String? = null
     private lateinit var status: TextView
@@ -141,7 +140,7 @@ class MainActivity : Activity() {
         gap(10)
         col.addView(text(getString(R.string.app_name), 36f, 700, p.ink, center = true), wide)
         gap(4)
-        col.addView(text(if (BuildConfig.MULTILINGUAL) "Free, private dictation in English and Hindi" else "Free, private dictation for Android",
+        col.addView(text("Free, private dictation in English and Hindi",
             16f, 500, p.muted, center = true), wide)
         gap(40)
 
@@ -205,23 +204,18 @@ class MainActivity : Activity() {
         })
         gap(28)
 
-        // TellWell Multilingual: optional languages, each with its own speech and cleanup models, downloaded only if the
-        // user adds it.
+        // Optional languages, each with its own speech and cleanup models, which arrive only if the user adds it.
         hindiStep = Step(5, "हिंदी  Hindi", "", "Add") { hindiAction() }
-        cleanupStep = Step(0, "Hindi cleanup", "", "Resume", "✎") { cleanupAction() }
-        if (BuildConfig.MULTILINGUAL) {
-            col.addView(text("Languages", 24f, 700, p.ink))
-            gap(4)
-            col.addView(hindiStep.view)
-            col.addView(cleanupStep.view)
-            gap(28)
-        }
+        col.addView(text("Languages", 24f, 700, p.ink))
+        gap(4)
+        col.addView(hindiStep.view)
+        gap(28)
 
         // Optional: contact names help spell names. Off until the user turns it on; the text says what happens before
         // Android asks for the permission.
         col.addView(text("Names", 24f, 700, p.ink))
         gap(4)
-        contactsStep = Step(if (BuildConfig.MULTILINGUAL) 6 else 5, "Spell your contacts' names",
+        contactsStep = Step(6, "Spell your contacts' names",
             "Optional. TellWell checks what you said against your contacts' names, on this phone only. They're kept in " +
                 "memory and never leave the phone.", "Turn on") { toggleContacts() }
         col.addView(contactsStep.view)
@@ -250,7 +244,7 @@ class MainActivity : Activity() {
             intent.getStringExtra("selftest")?.let { selfTest(it) }
         }
         if (BuildConfig.DEBUG && intent.getBooleanExtra("download", false)) startDownload()
-        if (BuildConfig.DEBUG && BuildConfig.MULTILINGUAL && intent.getStringExtra("addlang") == "hi" &&
+        if (BuildConfig.DEBUG && intent.getStringExtra("addlang") == "hi" &&
             !Languages.downloaded(this, Lang.HI) && Languages.downloading == null) hindiAction()
     }
 
@@ -270,9 +264,6 @@ class MainActivity : Activity() {
         Engine.ensureLoaded(this) { main.post { refresh() } }
         // Finish getting ready in the background even if the user leaves now (models still arriving, NPU compile).
         PrepareJob.schedule(this)
-        // Hindi from an earlier version: get the current models (the multi-pass Tiny cleanup, the 8-bit speech
-        // model); the old files are deleted once they are here.
-        if (Languages.needsUpdate(this)) { Languages.chooseCleanup(this, HindiCleanup.TINY); startLanguageDownload(cleanupStep) }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -365,121 +356,64 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Add (download), pause, resume or remove Hindi. */
+    /** Add, pause, resume or remove Hindi. */
     private fun hindiAction() {
         when {
-            Languages.downloading == Lang.HI ->
-                startService(Intent(this, LanguageDownloadService::class.java).setAction(LanguageDownloadService.ACTION_PAUSE))
+            Languages.downloading == Lang.HI -> HindiStore.pause(this)
             Languages.downloaded(this, Lang.HI) -> android.app.AlertDialog.Builder(this)
                 .setTitle("Remove Hindi?")
-                .setMessage("This deletes Hindi's models (${Languages.presentBytes(this, Lang.HI) / 1_000_000} MB). You can add it again later.")
+                .setMessage("This deletes Hindi's models (${sizeText(HindiStore.TOTAL_BYTES)}). You can add it again " +
+                    "later.")
                 .setPositiveButton("Remove") { _, _ -> Languages.remove(this, Lang.HI); refreshLanguages() }
                 .setNegativeButton("Cancel", null)
                 .show()
-            Languages.supported(this, Lang.HI) -> {
-                Languages.chooseCleanup(this, HindiCleanup.TINY)
-                addHindi()
+            else -> {
+                languageNote = null
+                HindiStore.start(this)
+                hindiStep.bodyView.text = "Starting…"
+                refreshLanguages()
             }
         }
-    }
-
-    private fun addHindi() {
-        // The progress notification needs this on Android 13+; the download works without it.
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
-        }
-        startLanguageDownload(hindiStep)
     }
 
     private fun sizeText(bytes: Long): String =
         if (bytes >= 1_000_000_000) String.format(java.util.Locale.US, "%.1f GB", bytes / 1e9) else "${bytes / 1_000_000} MB"
 
-    /** Pause or resume the Hindi cleanup's download. */
-    private fun cleanupAction() {
-        if (Languages.downloading == Lang.HI) {
-            startService(Intent(this, LanguageDownloadService::class.java).setAction(LanguageDownloadService.ACTION_PAUSE))
-            return
-        }
-        if (!Languages.complete(this, Lang.HI)) startLanguageDownload(cleanupStep)
-    }
-
-    private fun startLanguageDownload(step: Step) {
-        languageNote = null
-        startForegroundService(Intent(this, LanguageDownloadService::class.java).putExtra(LanguageDownloadService.EXTRA_LANG, Lang.HI.code))
-        step.button.text = "Pause"
-        step.bodyView.text = "Starting…"
-    }
-
-    /** Download progress belongs to the cleanup row once Hindi itself is on the phone. */
-    private fun progressStep(): Step = if (Languages.downloaded(this, Lang.HI)) cleanupStep else hindiStep
-
-    private fun refreshCleanup() {
-        val c = this
-        val chosen = Languages.chosenCleanup(c)
-        val using = Languages.hindiCleanup(c)
-        cleanupStep.view.visibility =
-            if (Languages.supported(c, Lang.HI) && Languages.downloaded(c, Lang.HI)) View.VISIBLE else View.GONE
-        cleanupStep.setDone(false)
-        cleanupStep.button.visibility = View.VISIBLE
-        val left = Languages.missingBytes(c, Lang.HI)
-        when {
-            Languages.downloading == Lang.HI -> cleanupStep.button.text = "Pause"
-            Languages.cleanupFailed(c, chosen) -> {
-                cleanupStep.button.visibility = View.GONE
-                cleanupStep.bodyView.text = "Hindi cleanup couldn't load on this phone" +
-                    (using?.let { ", so Hindi uses ${it.label}." } ?: ".")
-            }
-            left > 0 -> {
-                cleanupStep.button.text = "Resume"
-                cleanupStep.bodyView.text = languageNote ?: ("New Hindi cleanup: paused, ${left / 1_000_000} MB to go." +
-                    (using?.let { " Hindi uses ${it.label} until then." } ?: ""))
-            }
-            else -> {
-                cleanupStep.button.visibility = View.GONE
-                cleanupStep.bodyView.text = chosen.blurb
-            }
-        }
-    }
-
     private fun refreshLanguages() {
-        if (!BuildConfig.MULTILINGUAL) return
-        refreshCleanup()
         val l = Lang.HI
-        val downloaded = Languages.downloaded(this, l)
         hindiStep.setDone(Languages.usable(this, l))
         hindiStep.button.visibility = View.VISIBLE
         when {
-            !Languages.supported(this, l) -> {
-                hindiStep.bodyView.text = "Needs a phone with 8 GB of memory."
-                hindiStep.button.visibility = View.GONE
+            Languages.downloading == l -> {
+                hindiStep.button.text = if (HindiStore.CAN_PAUSE) "Pause" else ""
+                hindiStep.setBusy(!HindiStore.CAN_PAUSE)
             }
-            Languages.downloading == l && progressStep() == hindiStep -> hindiStep.button.text = "Pause"
-            downloaded -> {
+            Languages.downloaded(this, l) -> {
+                hindiStep.setBusy(false)
                 hindiStep.button.text = "Remove"
                 hindiStep.bodyView.text = when {
                     Engine.hindiLoading -> "Loading…"
-                    Languages.failed(this, l) -> "Downloaded, but it couldn't load on this phone."
+                    Languages.failed(this, l) -> "Added, but it couldn't load on this phone."
                     else -> "Ready. Switch languages on TellWell's keyboard."
                 }
             }
             else -> {
-                val left = Languages.missingBytes(this, l)
-                hindiStep.button.text = if (left < Languages.totalBytes(this, l)) "Resume" else "Add"
+                hindiStep.setBusy(false)
+                val left = HindiStore.missingBytes(this)
+                hindiStep.button.text = if (left < HindiStore.TOTAL_BYTES) "Resume" else "Add"
                 hindiStep.bodyView.text = languageNote ?: "Speak Hindi, get Devanagari text. A one-time download of " +
-                    "${sizeText(Languages.speechBytes() + HindiCleanup.TINY.model.size)}. Use Wi-Fi."
+                    "${sizeText(HindiStore.TOTAL_BYTES)}. Use Wi-Fi."
             }
         }
     }
 
     private fun watchLanguages() {
-        if (!BuildConfig.MULTILINGUAL) return
         Languages.listener = { lang, done, total, error, finished ->
             main.post {
                 if (lang != Lang.HI || isDestroyed) return@post
                 if (!finished) {
-                    val step = progressStep()
-                    step.button.text = "Pause"
-                    step.bodyView.text = "Downloading… ${done / 1_000_000} of ${total / 1_000_000} MB"
+                    refreshLanguages()
+                    hindiStep.bodyView.text = "Downloading… ${done / 1_000_000} of ${total / 1_000_000} MB"
                 } else {
                     languageNote = error
                     refreshLanguages()
@@ -501,7 +435,7 @@ class MainActivity : Activity() {
      */
     private fun selfTest(names: String) {
         Engine.ensureLoaded(this) { s -> Log.i("TellWellSelfTest", "load: $s") }
-        // "hi:clip.wav" runs a clip in Hindi (TellWell Multilingual), so one run can switch languages.
+        // "hi:clip.wav" runs a clip in Hindi (once Hindi is added), so one run can switch languages.
         for (entry in names.split(",")) {
             val lang = if (entry.startsWith("hi:")) Lang.HI else Lang.EN
             val name = entry.removePrefix("hi:")

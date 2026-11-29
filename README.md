@@ -40,12 +40,11 @@ Using TellWell:
 - **Hold** the waveform instead for push-to-talk.
 - The keyboard key cancels and goes back without typing anything.
 
-### TellWell Multilingual
+### Hindi
 
-TellWell dictates in English. **TellWell Multilingual** is a separate app from the same code that also does Hindi:
-add it in setup (about 2.4 GB, once; phones with 8 GB of memory), speak Hindi and get Devanagari text. With Hindi
-added, the keyboard shows an **English / हिंदी** switch, which remembers your choice. Removing Hindi deletes its
-models. The two apps install side by side.
+TellWell dictates in English, and in Hindi if you add it in setup (about 360 MB, once): speak Hindi and get
+Devanagari text. With Hindi added, the keyboard shows an **English / हिंदी** switch, which remembers your choice, and
+only the chosen language's models are loaded. Removing Hindi deletes its models.
 
 ## Privacy
 
@@ -55,10 +54,10 @@ models. The two apps install side by side.
 - TellWell refuses to listen in password fields.
 - The internet permission is used for one thing: downloading models over HTTPS from
   [tellwell-models](https://github.com/ayushpatnaikgit/tellwell-models). The GitHub APK downloads the English models
-  this way (copies of pinned Hugging Face versions, which are the fallback), and TellWell Multilingual downloads an
-  added language's models (Hindi) this way. Each file is kept only if its SHA-256 matches. All network code is in
-  [`Fetch.kt`](app/src/main/java/io/github/ayushpatnaikgit/tellwell/Fetch.kt). TellWell from Google Play has no
-  internet permission.
+  this way (copies of pinned Hugging Face versions, which are the fallback), and Hindi's models if you add it. Each
+  file is kept only if its SHA-256 matches. All network code is in
+  [`Fetch.kt`](app/src/github/java/io/github/ayushpatnaikgit/tellwell/Fetch.kt), which only the GitHub build
+  contains. TellWell from Google Play has no internet permission: Play delivers all its models, Hindi's too.
 - No analytics, no crash reporting, no accounts.
 
 ## Phones
@@ -100,19 +99,16 @@ Requirements: JDK 17 or newer, the Android SDK (platform 36, build-tools 36), ND
 
 ```sh
 echo "sdk.dir=/path/to/android/sdk" > local.properties
-gradle :app:assembleGithubEnglishDebug
+gradle :app:assembleGithubDebug
 ```
 
-There are two apps (**english**: TellWell; **multilingual**: TellWell Multilingual, app id `….multilingual`), each
-in two builds:
+There are two builds:
 
 - **github** (the APK on the releases page): downloads its models itself.
-- **play** (for Google Play): Google Play delivers the English models as asset packs (`models_common`, fast-follow;
-  `models_cpu` and `models_npu`, on demand), and TellWell has no internet permission. TellWell Multilingual downloads
-  an added language from tellwell-models, as the GitHub build does: Play's 4 GB limit on asset packs leaves no room
-  for it. Fill the packs once with
-  `scripts/fetch-play-models.sh` (each file is checked against its SHA-256; the files are not committed), then run
-  `gradle :app:bundlePlayEnglishRelease` (or `bundlePlayMultilingualRelease`) for the app bundle.
+- **play** (for Google Play): Google Play delivers the models as asset packs (`models_common`, fast-follow;
+  `models_cpu`, `models_npu` and `models_hindi`, on demand), and TellWell has no internet permission. Fill the packs
+  once with `scripts/fetch-play-models.sh` (each file is checked against its SHA-256; the files are not committed),
+  then run `gradle :app:bundlePlayRelease` for the app bundle.
 
 For a signed release build, add to `local.properties` (never commit it):
 
@@ -121,7 +117,7 @@ tellwell.keystore=/path/to/release.jks
 tellwell.keystorePasswordFile=/path/to/password
 ```
 
-and run `gradle :app:assembleGithubEnglishRelease` (or `assembleGithubMultilingualRelease`).
+and run `gradle :app:assembleGithubRelease`.
 
 The prebuilt native libraries in `app/src/main/jniLibs/arm64-v8a` are:
 

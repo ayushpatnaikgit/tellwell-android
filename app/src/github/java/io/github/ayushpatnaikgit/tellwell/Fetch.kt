@@ -9,8 +9,8 @@ import javax.net.ssl.HttpsURLConnection
 
 /**
  * Model downloads over HTTPS: resumes partial files, tries each source in turn, and keeps a file only if its size and
- * SHA-256 match. It only downloads; nothing is ever uploaded. Used for the GitHub build's models and, in both builds,
- * for optional languages.
+ * SHA-256 match. It only downloads; nothing is ever uploaded. Used for the GitHub build's models, English and
+ * Hindi (the Play build gets them from Google Play and has no network code).
  */
 object Fetch {
     /** [urls] are tried in order; the files are identical, so a partial download carries over between them. */

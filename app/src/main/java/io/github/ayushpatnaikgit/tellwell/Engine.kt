@@ -46,8 +46,8 @@ object AsrHindi {
 
 /**
  * Speech recognition and cleanup, loaded once and kept in memory. English: Parakeet (NPU, or the CPU) and S1-mini.
- * Hindi, if the user added it: IndicConformer and the Hindi Gemma 4 E2B, both on the CPU. All work runs on one
- * background thread. Nothing is written to disk or logged.
+ * Hindi, if the user added it: IndicConformer and the Tiny Hindi cleanup (Gemma 3 270M), both on the CPU. All work
+ * runs on one background thread. Nothing is written to disk or logged.
  */
 object Engine {
     data class Result(val text: String, val asrMs: Long, val cleanupMs: Long, val raw: String)
@@ -260,12 +260,11 @@ object Engine {
     }
 
     /**
-     * Hindi: IndicConformer (4 CPU threads, ~0.9 s for 10 s of speech on a Snapdragon 7 Gen 4) and the Hindi cleanup
-     * on the CPU (for a typical sentence with copy-ahead: Tiny ~0.1 s, Standard ~0.35 s, Large ~0.8 s). Both must pass
-     * a self-check; a cleanup that doesn't is remembered and another one on the phone is tried. Worker thread.
+     * Hindi: IndicConformer (4 CPU threads, ~0.9 s for 10 s of speech on a Snapdragon 7 Gen 4) and the Tiny cleanup
+     * on the CPU (~0.1 s a sentence). Both must pass a self-check, or Hindi is marked as failed. Worker thread.
      */
     private fun loadHindi(context: Context) {
-        if (hindiOn || !Languages.downloaded(context, Lang.HI) || !Languages.supported(context, Lang.HI)) return
+        if (hindiOn || !Languages.downloaded(context, Lang.HI)) return
         hindiLoading = true
         try {
             System.loadLibrary("tellwell_hindi_asr")
@@ -278,13 +277,7 @@ object Engine {
             }
             Os.setenv("ADSP_LIBRARY_PATH", context.applicationInfo.nativeLibraryDir, true)
             System.loadLibrary("tellwell_llm")
-            var ok = false
-            while (!ok) {
-                val k = Languages.hindiCleanup(context) ?: break
-                ok = timed("hindi cleanup") { loadHindiCleanup(context, k) }
-                // Didn't load or check out on this phone: remember that, and try another cleanup that is on the phone.
-                if (!ok) Languages.setCleanupFailed(context, k, true)
-            }
+            val ok = timed("hindi cleanup") { loadHindiCleanup(context) }
             Languages.setFailed(context, Lang.HI, !ok)
             if (!ok) {
                 AsrHindi.unload()
@@ -298,18 +291,18 @@ object Engine {
         }
     }
 
-    /** Loads Hindi cleanup [k] into its slot and checks it writes Hindi. Worker thread. */
-    private fun loadHindiCleanup(context: Context, k: HindiCleanup): Boolean {
-        val file = Languages.hindiCleanupFile(context, k)
-        val prompt = k.prompt
+    /** Loads the Hindi cleanup into its slot and checks it writes Hindi. Worker thread. */
+    private fun loadHindiCleanup(context: Context): Boolean {
+        val file = Languages.hindiCleanupFile(context)
+        val prompt = Languages.HINDI_PROMPT
         if (!file.isFile) return false
         val got = timed("hindi cleanup load") { LlmNative.load(HINDI_SLOT, context.applicationInfo.nativeLibraryDir, file.absolutePath, prompt.prefix, "CPU", 4) }
         // "um I'll come to the office tomorrow morning": expected "मैं कल सुबह ऑफिस आऊँगा।". A check that the model
-        // loaded and writes Hindi, not a quality bar, so every cleanup (Tiny too) passes it.
+        // loaded and writes Hindi, not a quality bar.
         val out = if (got.isEmpty()) "" else LlmNative.complete(HINDI_SLOT, prompt.suffix("उम्म मैं कल सुबह ऑफिस आऊँगा"), 40, 0)
         val ok = listOf("कल", "सुबह", "ऑफिस").all { out.contains(it) } && !out.contains("उम्म") &&
             out.all { it == ' ' || it in '\u0900'..'\u097F' || it in ".,?!" }
-        android.util.Log.i("TellWellLLM", "Hindi self-check (${k.name}): ${if (ok) "passed" else "failed"}")
+        android.util.Log.i("TellWellLLM", "Hindi self-check: ${if (ok) "passed" else "failed"}")
         if (!ok) { LlmNative.unload(HINDI_SLOT); hindiPath = null; return false }
         hindiPath = file.absolutePath
         hindiPrompt = prompt
@@ -438,9 +431,8 @@ object Engine {
      */
     private fun useLanguage(context: Context, lang: Lang) {
         if (lang == Lang.HI) {
-            // Already in memory, unless the user changed which Hindi cleanup to use.
-            val want = Languages.hindiCleanup(context)?.let { Languages.hindiCleanupFile(context, it).absolutePath }
-            if (hindiOn && hindiPath == want) return
+            // Already in memory, unless its files moved (Play unpacks a pack again after an app update).
+            if (hindiOn && hindiPath == Languages.hindiCleanupFile(context).absolutePath) return
             if (hindiOn) {
                 hindiOn = false
                 AsrHindi.unload()
@@ -515,29 +507,16 @@ object Engine {
     }
 
     /**
-     * Hindi cleanup on the CPU with copy-ahead, then the guard that undoes a substituted word which neither sounds
-     * like what was heard nor was said elsewhere (see HindiGuard), and the same length guard as English.
+     * Hindi cleanup, multi-pass with the Tiny cleanup (see HindiTwoPass): long dictations in pieces, each cleaned on the
+     * CPU with copy-ahead, then every change checked against what was heard, with a few choices scored by the model.
      */
     private fun cleanupHindi(raw: String): String {
-        // Multi-pass with the Tiny cleanup (see HindiTwoPass): pieces, gate, rules, and choices the model scores.
-        // The Standard and Large cleanups keep the single pass and the sound-alike guard they were measured with.
-        if (Languages.hindiCleanup(appContext ?: return raw) == HindiCleanup.TINY) {
-            if (HindiTwoPass.onlyFillers(raw)) return ""
-            val cleaned = HindiTwoPass.pieces(raw).joinToString(" ") { piece ->
-                val o = LlmNative.complete(HINDI_SLOT, hindiPrompt.suffix(piece), 3 * piece.split(' ').size + 40, 4).trim()
-                if (o == "EMPTY") "" else o
-            }.trim()
-            return HindiTwoPass.finish(raw, cleaned) { LlmNative.score(HINDI_SLOT, it) }
-        }
-        val out = HindiGuard.apply(raw, LlmNative.complete(HINDI_SLOT, hindiPrompt.suffix(raw), 400, 4).trim())
-        if (out == "EMPTY") return ""
-        val rawWords = raw.split(Regex("\\s+")).size
-        val outWords = out.split(Regex("\\s+")).size
-        if (out.isEmpty() || outWords > rawWords * 2 + 8) return raw
-        // A long dictation that comes back under 60% of its words was cut off, not cleaned up: keep what was said.
-        // (Never fired on 769 held-out real Hindi outputs of the Standard and Large cleanups.)
-        if (rawWords >= 20 && outWords < rawWords * 0.6) return raw
-        return out
+        if (HindiTwoPass.onlyFillers(raw)) return ""
+        val cleaned = HindiTwoPass.pieces(raw).joinToString(" ") { piece ->
+            val o = LlmNative.complete(HINDI_SLOT, hindiPrompt.suffix(piece), 3 * piece.split(' ').size + 40, 4).trim()
+            if (o == "EMPTY") "" else o
+        }.trim()
+        return HindiTwoPass.finish(raw, cleaned) { LlmNative.score(HINDI_SLOT, it) }
     }
 
     private const val ENGLISH_SLOT = 0

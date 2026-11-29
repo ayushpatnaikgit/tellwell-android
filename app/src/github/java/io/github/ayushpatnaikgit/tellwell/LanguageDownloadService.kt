@@ -10,8 +10,8 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /**
- * Downloads an optional language's models as a foreground task with a progress notification, so it keeps going when
- * the screen locks or the user switches apps. Then loads them, so the keyboard can switch to the language.
+ * GitHub build: downloads an optional language's models as a foreground task with a progress notification, so it
+ * keeps going when the screen locks or the user switches apps. Then loads them, so the keyboard can switch to it.
  */
 class LanguageDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -27,7 +27,7 @@ class LanguageDownloadService : Service() {
             .build()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_PAUSE) { Languages.cancel(); return START_NOT_STICKY }
+        if (intent?.action == ACTION_PAUSE) { HindiStore.cancel(); return START_NOT_STICKY }
         val lang = Lang.entries.firstOrNull { it.code == intent?.getStringExtra(EXTRA_LANG) }
         if (lang == null || lang == Lang.EN || Languages.downloading != null) return START_NOT_STICKY
         val nm = getSystemService(NotificationManager::class.java)
@@ -37,7 +37,7 @@ class LanguageDownloadService : Service() {
         val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TellWell:language")
         wake.acquire(60 * 60 * 1000L)
         var lastPct = -1
-        Languages.download(this, lang, { done, total ->
+        HindiStore.download(this, { done, total ->
             Languages.listener?.invoke(lang, done, total, null, false)
             val pct = (done * 100 / total).toInt()
             if (pct != lastPct) { lastPct = pct; nm.notify(NOTE_ID, note("$what… $pct%", pct, true)) }
