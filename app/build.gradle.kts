@@ -21,8 +21,8 @@ android {
         applicationId = "io.github.ayushpatnaikgit.tellwell"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.3.10"
+        versionCode = 14
+        versionName = "0.3.11"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake { arguments += listOf("-DANDROID_STL=c++_static") }

@@ -22,6 +22,8 @@ object Npu {
     fun compiling(context: Context) = File(dir(context), "compiling")
 
     fun compiled(context: Context) = ctx(context).isFile && ctxBin(context).isFile
+    /** An NPU phone whose downloaded speech model still has to be compiled. */
+    fun pending(context: Context) = candidate(context) && downloaded(context) && !compiled(context)
     fun downloaded(context: Context) = model(context).isFile && weights(context).isFile
 
     /** A Qualcomm phone (Android 12+ reports the chip maker) whose NPU hasn't failed in this app version. */

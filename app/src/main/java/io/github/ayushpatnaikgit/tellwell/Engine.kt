@@ -206,6 +206,27 @@ object Engine {
         }
     }
 
+    /**
+     * Compiles the English speech model for this phone's NPU now if it still needs it (about a minute, once), even
+     * when another language is active, so no dictation ever waits for it. [done] runs on the worker thread.
+     */
+    fun prepareNpu(context: Context, done: () -> Unit = {}) {
+        val app = context.applicationContext
+        worker.execute {
+            if (Npu.pending(app)) {
+                appContext = app
+                val ok = tryNpu(app)
+                // Only needed now if English is the language in use; otherwise free it again (it stays compiled).
+                if (ok && !englishOn) {
+                    AsrNpu.unload()
+                    asrOnNpu = false
+                    asrNative = false
+                }
+            }
+            done()
+        }
+    }
+
     /** [lang]'s models are loaded and checked now (only the chosen language's cleanup stays in memory). */
     fun loaded(lang: Lang): Boolean = if (lang == Lang.EN) englishOn else hindiOn
 
@@ -217,10 +238,16 @@ object Engine {
         val app = context.applicationContext
         worker.execute {
             appContext = app
-            // Check the new language loads and passes its self-check, then keep the active one in memory.
+            val active = Languages.active(app)
+            if (lang != active && loaded(active)) {
+                // Loading it now to check it would unload the language in use (only one fits) and reload that one
+                // afterwards, a wait of seconds for nothing: it is checked when the user first switches to it.
+                done(true)
+                return@execute
+            }
             useLanguage(app, lang)
             val ok = loaded(lang)
-            useLanguage(app, Languages.active(app))
+            if (lang != active) useLanguage(app, active)
             done(ok)
         }
     }
@@ -242,9 +269,9 @@ object Engine {
         hindiLoading = true
         try {
             System.loadLibrary("tellwell_hindi_asr")
-            val err = AsrHindi.load(context.applicationInfo.nativeLibraryDir, Languages.hindiModel(context).absolutePath,
-                Languages.hindiTokens(context).absolutePath, 4)
-            if (err.isNotEmpty() || AsrHindi.transcribe(FloatArray(16000)) == null) {
+            val err = timed("hindi speech load") { AsrHindi.load(context.applicationInfo.nativeLibraryDir,
+                Languages.hindiModel(context).absolutePath, Languages.hindiTokens(context).absolutePath, 4) }
+            if (err.isNotEmpty() || timed("hindi speech check") { AsrHindi.transcribe(FloatArray(16000)) } == null) {
                 android.util.Log.w("TellWellASR", "Hindi speech unavailable")
                 Languages.setFailed(context, Lang.HI, true)
                 return
@@ -254,7 +281,7 @@ object Engine {
             var ok = false
             while (!ok) {
                 val k = Languages.hindiCleanup(context) ?: break
-                ok = loadHindiCleanup(context, k)
+                ok = timed("hindi cleanup") { loadHindiCleanup(context, k) }
                 // Didn't load or check out on this phone: remember that, and try another cleanup that is on the phone.
                 if (!ok) Languages.setCleanupFailed(context, k, true)
             }
@@ -276,7 +303,7 @@ object Engine {
         val file = Languages.hindiCleanupFile(context, k)
         val prompt = k.prompt
         if (!file.isFile) return false
-        val got = LlmNative.load(HINDI_SLOT, context.applicationInfo.nativeLibraryDir, file.absolutePath, prompt.prefix, "CPU", 4)
+        val got = timed("hindi cleanup load") { LlmNative.load(HINDI_SLOT, context.applicationInfo.nativeLibraryDir, file.absolutePath, prompt.prefix, "CPU", 4) }
         // "um I'll come to the office tomorrow morning": expected "मैं कल सुबह ऑफिस आऊँगा।". A check that the model
         // loaded and writes Hindi, not a quality bar, so every cleanup (Tiny too) passes it.
         val out = if (got.isEmpty()) "" else LlmNative.complete(HINDI_SLOT, prompt.suffix("उम्म मैं कल सुबह ऑफिस आऊँगा"), 40, 0)
@@ -303,7 +330,15 @@ object Engine {
     /** The application context, kept from the first load for swapping languages' models. */
     @Volatile private var appContext: Context? = null
 
-    private fun load(context: Context) {
+    /** Logs how long a loading step took (a name and milliseconds, nothing else). */
+    private inline fun <T> timed(step: String, block: () -> T): T {
+        val t0 = System.nanoTime()
+        return block().also { android.util.Log.i("TellWellLoad", "$step ${(System.nanoTime() - t0) / 1_000_000} ms") }
+    }
+
+    private fun load(context: Context) = timed("english") { loadEnglish(context) }
+
+    private fun loadEnglish(context: Context) {
         appContext = context.applicationContext
         if (!modelsPresent(context)) {
             status = "Models missing"
@@ -313,7 +348,7 @@ object Engine {
         removeOldModels(context)
         // Speech recognition first: on the NPU where there is one (about 8x faster), else on the CPU (with ONNX Runtime
         // picking instructions at runtime), which works on any arm64 phone. Without it there is nothing to type.
-        if (!tryNpu(context)) {
+        if (!timed("english speech (NPU)") { tryNpu(context) }) {
             if (!cpuEncoder(context).isFile) {
                 // The NPU didn't work here and this phone never downloaded the CPU encoder: setup offers it now.
                 status = "Models missing"
@@ -345,7 +380,7 @@ object Engine {
             status = "Speech model failed to load (${t.javaClass.simpleName})"
             return
         }
-        loadEnglishCleanup(context)
+        timed("english cleanup") { loadEnglishCleanup(context) }
         englishOn = true
         val speechOn = if (asrOnNpu) "speech on the NPU" else "speech on the CPU"
         status = if (cleanupOn) "Ready ($speechOn, cleanup on ${when (cleanupDevice) { "HTP0" -> "the NPU"; "GPUOpenCL" -> "the GPU"; else -> "the CPU" }})"
@@ -413,7 +448,7 @@ object Engine {
                 hindiPath = null
             }
             unloadEnglish()
-            loadHindi(context)
+            timed("hindi") { loadHindi(context) }
             if (hindiOn) status = "Ready (Hindi)"
         } else {
             if (hindiOn) {

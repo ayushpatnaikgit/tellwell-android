@@ -21,6 +21,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Background preparation after install or update (PrepareJob): compile and load the models. -->
+        <service
+            android:name=".PrepareJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".TellWellIME"
             android:exported="true"
